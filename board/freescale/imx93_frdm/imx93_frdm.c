@@ -20,17 +20,48 @@
 #include <usb.h>
 #include <dwc3-uboot.h>
 #include <asm/gpio.h>
+#include <asm/io.h>
 #include <adc.h>
+#include <linux/bitops.h>
 
 DECLARE_GLOBAL_DATA_PTR;
 
 #define UART_PAD_CTRL	(PAD_CTL_DSE(6) | PAD_CTL_FSEL2)
 #define WDOG_PAD_CTRL	(PAD_CTL_DSE(6) | PAD_CTL_ODE | PAD_CTL_PUE | PAD_CTL_PE)
+#define IMX93_BOOT_SYNC_MUB_BASE	0x44230000
+#define IMX93_BOOT_SYNC_RR0		(IMX93_BOOT_SYNC_MUB_BASE + 0x280)
+#define IMX93_BOOT_SYNC_RSR		(IMX93_BOOT_SYNC_MUB_BASE + 0x12C)
+#define IMX93_BOOT_SYNC_MAGIC		0x55AA55AA
 
 static iomux_v3_cfg_t const uart_pads[] = {
 	MX93_PAD_UART1_RXD__LPUART1_RX | MUX_PAD_CTRL(UART_PAD_CTRL),
 	MX93_PAD_UART1_TXD__LPUART1_TX | MUX_PAD_CTRL(UART_PAD_CTRL),
 };
+
+static void wait_for_m33_boot_sync(void)
+{
+	u32 msg;
+	int ret;
+
+	ret = ccm_lpcg_on(CCGR_MUB, true);
+	if (ret)
+		printf("Failed to enable MU clock: %d\n", ret);
+
+	puts("Waiting for M33 boot sync...\n");
+
+	for (;;) {
+		while (!(readl(IMX93_BOOT_SYNC_RSR) & BIT(0)))
+			;
+
+		msg = readl(IMX93_BOOT_SYNC_RR0);
+		if (msg == IMX93_BOOT_SYNC_MAGIC)
+			break;
+
+		printf("Ignoring MU boot sync word: 0x%08x\n", msg);
+	}
+
+	printf("M33 boot sync received: 0x%08x\n", msg);
+}
 
 #if CONFIG_IS_ENABLED(EFI_HAVE_CAPSULE_SUPPORT)
 #define IMX_BOOT_IMAGE_GUID \
@@ -310,6 +341,8 @@ int board_init(void)
 	int ret;
 	unsigned int rev[2];
 	unsigned int data[2];
+
+	wait_for_m33_boot_sync();
 
 	ret = get_board_version(rev, data);
 	if (ret == 0)
